@@ -13,6 +13,7 @@ Public Class Entry
 
     Private Const REPORT_INTERVAL_MS As Long = 30000
     Private Const DGR_UNIQUE_ID As String = "ferdaber.DeluxeGrabberRedux"
+    Private Const DGF_UNIQUE_ID As String = "Rafia.DeluxeGrabberFix"
 
     Private Shared _config As OptimizerConfig
     Private Shared _harmony As Harmony
@@ -44,6 +45,14 @@ Public Class Entry
     Private Shared _frameOver50 As Long
     Private Shared _frameOver100 As Long
 
+    ' Deluxe Grabber Fix profiling.
+    ' Diagnostic only: does not modify grabber behavior.
+    Private Shared _dgfUpdateSamples As Long
+    Private Shared _dgfUpdateTotalMs As Double
+    Private Shared _dgfUpdateMaxMs As Double
+    Private Shared _dgfUpdateOver16 As Long
+    Private Shared _dgfUpdateOver33 As Long
+
     Public Overrides Sub Entry(helper As IModHelper)
 
         _config = helper.ReadConfig(Of OptimizerConfig)()
@@ -74,6 +83,7 @@ Public Class Entry
 
         RegisterGMCM()
         InstallDGRBatching()
+        InstallDGFProfiler()
 
     End Sub
 
@@ -220,6 +230,8 @@ Public Class Entry
 
     Private Shared Sub UpdatePostfix(__state As Long)
 
+        If __state <= 0 Then Return
+
         Dim elapsed As Double =
             (Stopwatch.GetTimestamp() - __state) *
             1000.0 / Stopwatch.Frequency
@@ -257,6 +269,8 @@ Public Class Entry
 
     Private Shared Sub DrawPostfix(__state As Long)
 
+        If __state <= 0 Then Return
+
         Dim elapsed As Double =
             (Stopwatch.GetTimestamp() - __state) *
             1000.0 / Stopwatch.Frequency
@@ -293,6 +307,114 @@ Public Class Entry
 
         If frameMs >= 100 Then
             _frameOver100 += 1
+        End If
+
+    End Sub
+
+    ' ==========================================
+    ' DELUXE GRABBER FIX PROFILER
+    ' ==========================================
+
+    Private Sub InstallDGFProfiler()
+
+        If Not Helper.ModRegistry.IsLoaded(DGF_UNIQUE_ID) Then
+
+            Monitor.Log(
+                "Deluxe Grabber Fix not found. Mod-specific profiling skipped.",
+                LogLevel.Info
+            )
+
+            Return
+
+        End If
+
+        Try
+
+            Dim dgfType As Type =
+                AccessTools.TypeByName("DeluxeGrabberFix.ModEntry")
+
+            If dgfType Is Nothing Then
+
+                Monitor.Log(
+                    "Deluxe Grabber Fix detected, but entry type was not found.",
+                    LogLevel.Warn
+                )
+
+                Return
+
+            End If
+
+            Dim target As MethodBase =
+                AccessTools.Method(dgfType, "OnUpdateTicked")
+
+            If target Is Nothing Then
+
+                Monitor.Log(
+                    "Deluxe Grabber Fix OnUpdateTicked was not found.",
+                    LogLevel.Warn
+                )
+
+                Return
+
+            End If
+
+            _harmony.Patch(
+                target,
+                New HarmonyMethod(
+                    GetType(Entry),
+                    NameOf(DgfUpdatePrefix)
+                ),
+                New HarmonyMethod(
+                    GetType(Entry),
+                    NameOf(DgfUpdatePostfix)
+                )
+            )
+
+            Monitor.Log(
+                "Deluxe Grabber Fix profiler installed. Grabber behavior unchanged.",
+                LogLevel.Info
+            )
+
+        Catch ex As Exception
+
+            Monitor.Log(
+                "Deluxe Grabber Fix profiler failed: " & ex.Message,
+                LogLevel.Warn
+            )
+
+        End Try
+
+    End Sub
+
+    Private Shared Sub DgfUpdatePrefix(ByRef __state As Long)
+
+        __state = Stopwatch.GetTimestamp()
+
+    End Sub
+
+    Private Shared Sub DgfUpdatePostfix(__state As Long)
+
+        If __state <= 0 Then Return
+
+        Dim elapsed As Double =
+            (Stopwatch.GetTimestamp() - __state) *
+            1000.0 / Stopwatch.Frequency
+
+        If elapsed <= 0 Then Return
+
+        _dgfUpdateSamples += 1
+        _dgfUpdateTotalMs += elapsed
+
+        If elapsed > _dgfUpdateMaxMs Then
+            _dgfUpdateMaxMs = elapsed
+        End If
+
+        If elapsed >= 16.67 Then
+            _dgfUpdateOver16 += 1
+        End If
+
+        If elapsed >= 33.33 Then
+            _dgfUpdateOver33 += 1
         End If
 
     End Sub
@@ -477,6 +599,7 @@ Public Class Entry
         Dim updateAverage As Double = 0
         Dim drawAverage As Double = 0
         Dim frameAverage As Double = 0
+        Dim dgfAverage As Double = 0
 
         If _updateSamples > 0 Then
             updateAverage = _updateTotalMs / _updateSamples
@@ -488,6 +611,10 @@ Public Class Entry
 
         If _frameSamples > 0 Then
             frameAverage = _frameTotalMs / _frameSamples
+        End If
+
+        If _dgfUpdateSamples > 0 Then
+            dgfAverage = _dgfUpdateTotalMs / _dgfUpdateSamples
         End If
 
         Dim memoryMB As Double =
@@ -567,6 +694,18 @@ Public Class Entry
         )
 
         Monitor.Log(
+            String.Format(
+                "DELUXE GRABBER FIX UPDATE | Samples: {0} | Avg: {1:F3} ms | Max: {2:F2} ms | >=16.67ms: {3} | >=33.33ms: {4}",
+                _dgfUpdateSamples,
+                dgfAverage,
+                _dgfUpdateMaxMs,
+                _dgfUpdateOver16,
+                _dgfUpdateOver33
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
             "============================================",
             LogLevel.Info
         )
@@ -602,6 +741,12 @@ Public Class Entry
         _frameOver33 = 0
         _frameOver50 = 0
         _frameOver100 = 0
+
+        _dgfUpdateSamples = 0
+        _dgfUpdateTotalMs = 0
+        _dgfUpdateMaxMs = 0
+        _dgfUpdateOver16 = 0
+        _dgfUpdateOver33 = 0
 
         ResetGCStatistics()
         _reportWatch.Restart()
