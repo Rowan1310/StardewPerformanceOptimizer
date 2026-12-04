@@ -152,27 +152,53 @@ Public Class Entry
 
     Private Sub InstallProfilerPatches()
 
+        ' ======================================
+        ' GAME UPDATE PROFILER
+        ' ======================================
+
         Try
 
             Dim updateMethod As MethodBase =
                 AccessTools.Method(
                     GetType(Game1),
                     "Update",
-                    New Type() {GetType(Microsoft.Xna.Framework.GameTime)}
+                    New Type() {
+                        GetType(Microsoft.Xna.Framework.GameTime)
+                    }
                 )
 
-            If updateMethod IsNot Nothing Then
+            Dim updatePrefix As MethodInfo =
+                AccessTools.Method(
+                    GetType(Entry),
+                    NameOf(UpdatePrefix)
+                )
+
+            Dim updatePostfix As MethodInfo =
+                AccessTools.Method(
+                    GetType(Entry),
+                    NameOf(UpdatePostfix)
+                )
+
+            If updateMethod IsNot Nothing AndAlso
+               updatePrefix IsNot Nothing AndAlso
+               updatePostfix IsNot Nothing Then
 
                 _harmony.Patch(
                     updateMethod,
-                    New HarmonyMethod(
-                        GetType(Entry),
-                        NameOf(UpdatePrefix)
-                    ),
-                    New HarmonyMethod(
-                        GetType(Entry),
-                        NameOf(UpdatePostfix)
-                    )
+                    New HarmonyMethod(updatePrefix),
+                    New HarmonyMethod(updatePostfix)
+                )
+
+                Monitor.Log(
+                    "Update profiler installed.",
+                    LogLevel.Info
+                )
+
+            Else
+
+                Monitor.Log(
+                    "Update profiler target or handlers not found.",
+                    LogLevel.Warn
                 )
 
             End If
@@ -180,11 +206,15 @@ Public Class Entry
         Catch ex As Exception
 
             Monitor.Log(
-                "Update profiler error: " & ex.Message,
+                "Update profiler installation failed: " & ex.Message,
                 LogLevel.Warn
             )
 
         End Try
+
+        ' ======================================
+        ' GAME DRAW PROFILER
+        ' ======================================
 
         Try
 
@@ -192,21 +222,43 @@ Public Class Entry
                 AccessTools.Method(
                     GetType(Game1),
                     "Draw",
-                    New Type() {GetType(Microsoft.Xna.Framework.GameTime)}
+                    New Type() {
+                        GetType(Microsoft.Xna.Framework.GameTime)
+                    }
                 )
 
-            If drawMethod IsNot Nothing Then
+            Dim drawPrefix As MethodInfo =
+                AccessTools.Method(
+                    GetType(Entry),
+                    NameOf(DrawPrefix)
+                )
+
+            Dim drawPostfix As MethodInfo =
+                AccessTools.Method(
+                    GetType(Entry),
+                    NameOf(DrawPostfix)
+                )
+
+            If drawMethod IsNot Nothing AndAlso
+               drawPrefix IsNot Nothing AndAlso
+               drawPostfix IsNot Nothing Then
 
                 _harmony.Patch(
                     drawMethod,
-                    New HarmonyMethod(
-                        GetType(Entry),
-                        NameOf(DrawPrefix)
-                    ),
-                    New HarmonyMethod(
-                        GetType(Entry),
-                        NameOf(DrawPostfix)
-                    )
+                    New HarmonyMethod(drawPrefix),
+                    New HarmonyMethod(drawPostfix)
+                )
+
+                Monitor.Log(
+                    "Draw profiler installed.",
+                    LogLevel.Info
+                )
+
+            Else
+
+                Monitor.Log(
+                    "Draw profiler target or handlers not found.",
+                    LogLevel.Warn
                 )
 
             End If
@@ -214,7 +266,7 @@ Public Class Entry
         Catch ex As Exception
 
             Monitor.Log(
-                "Draw profiler error: " & ex.Message,
+                "Draw profiler installation failed: " & ex.Message,
                 LogLevel.Warn
             )
 
@@ -442,22 +494,28 @@ Public Class Entry
                 AccessTools.TypeByName("DeluxeGrabberRedux.ModEntry")
 
             If dgrType Is Nothing Then
+
                 Monitor.Log(
                     "DGR entry type not found.",
                     LogLevel.Warn
                 )
+
                 Return
+
             End If
 
             Dim target As MethodBase =
                 AccessTools.Method(dgrType, "OnObjectListChanged")
 
             If target Is Nothing Then
+
                 Monitor.Log(
                     "DGR object-change handler not found.",
                     LogLevel.Warn
                 )
+
                 Return
+
             End If
 
             _harmony.Patch(
@@ -734,23 +792,4 @@ Public Class Entry
         _drawTotalMs = 0
         _frameTotalMs = 0
 
-        _updateMaxMs = 0
-        _drawMaxMs = 0
-        _frameMaxMs = 0
-
-        _frameOver33 = 0
-        _frameOver50 = 0
-        _frameOver100 = 0
-
-        _dgfUpdateSamples = 0
-        _dgfUpdateTotalMs = 0
-        _dgfUpdateMaxMs = 0
-        _dgfUpdateOver16 = 0
-        _dgfUpdateOver33 = 0
-
-        ResetGCStatistics()
-        _reportWatch.Restart()
-
-    End Sub
-
-End Class
+  
