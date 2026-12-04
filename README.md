@@ -1,16 +1,37 @@
-# Stardew Performance Optimizer 1.0.0
 
-Target: Stardew Valley Android 1.6.x with SMAPI Android.
-Project basis: the uploaded StardewFPS project settings (net6.0, ModBuildConfig 4.1.1).
+# Stardew Performance Optimizer 3.0.0
 
-## What this first version does
-- Samples the time between SMAPI `UpdateTicked` events.
-- Counts update gaps longer than 33.3 ms as possible stutter events.
-- Reports maximum observed update gap, managed memory, and GC collection counts every 1800 update ticks.
-- Ignores pauses longer than 2 seconds, such as app backgrounding.
+Advanced diagnostic profiler for Stardew Valley Android 1.6.x.
 
-## Important limitations
-This is a diagnostic baseline, not an FPS booster yet. `UpdateTicked` timing is not a direct measurement of GPU-rendered FPS. `GC.GetTotalMemory(False)` reports .NET managed memory, not total Android RAM use. The mod does not force garbage collection, change frame limits, or patch game internals.
+## Features
 
-## Build
-Build with the .NET SDK and the Stardew ModBuildConfig package version specified in the project file. Confirm the resulting assembly loads on the exact SMAPI Android build before adding active optimizations.
+- Game update execution profiling.
+- Game rendering execution profiling.
+- Update and draw spike detection.
+- Maximum and average execution time.
+- Managed memory monitoring.
+- Garbage collection statistics.
+- Automatic performance reports every 30 seconds.
+
+## Spike thresholds
+
+- 16.67 ms
+- 33.33 ms
+- 50 ms
+- 100 ms
+
+## Requirements
+
+- Stardew Valley Android 1.6.x
+- SMAPI Android 4.x
+- .NET 6.0
+
+## Important
+
+This version is a diagnostic profiler, not an FPS booster.
+
+Game1.Update and Game1.Draw execution times are not equivalent to actual GPU frame times or displayed FPS.
+
+Managed memory is not total Android RAM usage.
+
+Further optimization requires profiling results from real gameplay.
