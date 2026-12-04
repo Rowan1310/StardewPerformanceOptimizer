@@ -3,10 +3,10 @@ name: Build Stardew Performance Optimizer
 
 on:
   push:
-    branches: [ main ]
+    branches: [ "main", "master" ]
 
   pull_request:
-    branches: [ main ]
+    branches: [ "main", "master" ]
 
   workflow_dispatch:
 
@@ -15,34 +15,29 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # 1. Mengambil source code repository
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      # 2. Menyiapkan lingkungan build SMAPI
-      - name: Setup SMAPI build environment
-        uses: Pathoschild/SMAPI-ModBuildWorkflow/add-build-environment@v1
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "9.0.x"
 
-      # 3. Memulihkan dependency
       - name: Restore dependencies
         run: dotnet restore StardewPerformanceOptimizer.vbproj
 
-      # 4. Mengompilasi mod
-      - name: Build mod
-        run: dotnet build StardewPerformanceOptimizer.vbproj --configuration Release --no-restore
+      - name: Build project
+        run: dotnet build StardewPerformanceOptimizer.vbproj --configuration Release --no-restore -p:GamePath="${{ github.workspace }}/game-libs"
 
-      # 5. Menyiapkan folder hasil build
-      - name: Prepare mod package
+      - name: Package mod artifact
         run: |
-          mkdir -p artifact
-          cp bin/Release/net6.0/StardewPerformanceOptimizer.dll artifact/
-          cp manifest.json artifact/
+          mkdir -p release/StardewPerformanceOptimizer
+          cp bin/Release/net9.0/StardewPerformanceOptimizer.dll release/StardewPerformanceOptimizer/
+          cp manifest.json release/StardewPerformanceOptimizer/
 
-      # 6. Mengunggah DLL dan manifest
-      - name: Upload mod package
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: StardewPerformanceOptimizer-Android
-          path: artifact/
+          path: release/StardewPerformanceOptimizer/
           if-no-files-found: error
-          
