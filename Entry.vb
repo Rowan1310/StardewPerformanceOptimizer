@@ -792,4 +792,23 @@ Public Class Entry
         _drawTotalMs = 0
         _frameTotalMs = 0
 
-  
+        _updateMaxMs = 0
+        _drawMaxMs = 0
+        _frameMaxMs = 0
+
+        _frameOver33 = 0
+        _frameOver50 = 0
+        _frameOver100 = 0
+
+        _dgfUpdateSamples = 0
+        _dgfUpdateTotalMs = 0
+        _dgfUpdateMaxMs = 0
+        _dgfUpdateOver16 = 0
+        _dgfUpdateOver33 = 0
+
+        ResetGCStatistics()
+        _reportWatch.Restart()
+
+    End Sub
+
+End Class
