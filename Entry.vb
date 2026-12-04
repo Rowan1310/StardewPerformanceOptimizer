@@ -1,7 +1,6 @@
 
 Imports System
 Imports System.Diagnostics
-Imports System.Reflection
 Imports HarmonyLib
 Imports Microsoft.Xna.Framework
 Imports StardewModdingAPI
@@ -11,10 +10,10 @@ Imports StardewValley
 Public Class Entry
     Inherits [Mod]
 
-    Private Const REPORT_INTERVAL_TICKS As Integer = 1800
+    Private Const REPORT_INTERVAL_MS As Long = 30000
 
     Private _harmony As Harmony
-    Private _ticksSinceReport As Integer
+    Private _reportWatch As Stopwatch
 
     Private _gc0Start As Integer
     Private _gc1Start As Integer
@@ -29,15 +28,25 @@ Public Class Entry
     Private Shared _updateMaxMs As Double
     Private Shared _drawMaxMs As Double
 
+    Private Shared _updateOver16 As Long
+    Private Shared _updateOver33 As Long
+    Private Shared _updateOver50 As Long
+    Private Shared _updateOver100 As Long
+
+    Private Shared _drawOver16 As Long
+    Private Shared _drawOver33 As Long
+    Private Shared _drawOver50 As Long
+    Private Shared _drawOver100 As Long
+
     Public Overrides Sub Entry(helper As IModHelper)
 
         _harmony = New Harmony(
             "Custom.StardewPerformanceOptimizer"
         )
 
-        _gc0Start = GC.CollectionCount(0)
-        _gc1Start = GC.CollectionCount(1)
-        _gc2Start = GC.CollectionCount(2)
+        _reportWatch = Stopwatch.StartNew()
+
+        ResetGCStatistics()
 
         InstallProfilerPatches()
 
@@ -45,7 +54,7 @@ Public Class Entry
             AddressOf OnUpdateTicked
 
         Monitor.Log(
-            "Stardew Performance Optimizer 2.0.0 initialized.",
+            "Stardew Performance Optimizer 3.0.0 initialized.",
             LogLevel.Info
         )
 
@@ -54,7 +63,7 @@ Public Class Entry
     Private Sub InstallProfilerPatches()
 
         Try
-            Dim updateMethod As MethodBase =
+            Dim updateMethod As Reflection.MethodBase =
                 AccessTools.Method(
                     GetType(Game1),
                     "Update",
@@ -76,26 +85,26 @@ Public Class Entry
                 )
 
                 Monitor.Log(
-                    "Game1.Update profiler installed.",
+                    "Update profiler installed.",
                     LogLevel.Info
                 )
 
             Else
                 Monitor.Log(
-                    "Game1.Update method not found. Update profiler disabled.",
+                    "Game1.Update not found.",
                     LogLevel.Warn
                 )
             End If
 
         Catch ex As Exception
             Monitor.Log(
-                "Failed to install Update profiler: " & ex.Message,
+                "Update profiler error: " & ex.Message,
                 LogLevel.Warn
             )
         End Try
 
         Try
-            Dim drawMethod As MethodBase =
+            Dim drawMethod As Reflection.MethodBase =
                 AccessTools.Method(
                     GetType(Game1),
                     "Draw",
@@ -117,20 +126,20 @@ Public Class Entry
                 )
 
                 Monitor.Log(
-                    "Game1.Draw profiler installed.",
+                    "Draw profiler installed.",
                     LogLevel.Info
                 )
 
             Else
                 Monitor.Log(
-                    "Game1.Draw method not found. Draw profiler disabled.",
+                    "Game1.Draw not found.",
                     LogLevel.Warn
                 )
             End If
 
         Catch ex As Exception
             Monitor.Log(
-                "Failed to install Draw profiler: " & ex.Message,
+                "Draw profiler error: " & ex.Message,
                 LogLevel.Warn
             )
         End Try
@@ -155,6 +164,12 @@ Public Class Entry
             (Stopwatch.GetTimestamp() - __state) *
             1000.0 / Stopwatch.Frequency
 
+        RecordUpdate(elapsedMs)
+
+    End Sub
+
+    Private Shared Sub RecordUpdate(elapsedMs As Double)
+
         If elapsedMs <= 0 Then Return
 
         _updateSamples += 1
@@ -162,6 +177,22 @@ Public Class Entry
 
         If elapsedMs > _updateMaxMs Then
             _updateMaxMs = elapsedMs
+        End If
+
+        If elapsedMs >= 16.67 Then
+            _updateOver16 += 1
+        End If
+
+        If elapsedMs >= 33.33 Then
+            _updateOver33 += 1
+        End If
+
+        If elapsedMs >= 50 Then
+            _updateOver50 += 1
+        End If
+
+        If elapsedMs >= 100 Then
+            _updateOver100 += 1
         End If
 
     End Sub
@@ -184,6 +215,12 @@ Public Class Entry
             (Stopwatch.GetTimestamp() - __state) *
             1000.0 / Stopwatch.Frequency
 
+        RecordDraw(elapsedMs)
+
+    End Sub
+
+    Private Shared Sub RecordDraw(elapsedMs As Double)
+
         If elapsedMs <= 0 Then Return
 
         _drawSamples += 1
@@ -193,10 +230,26 @@ Public Class Entry
             _drawMaxMs = elapsedMs
         End If
 
+        If elapsedMs >= 16.67 Then
+            _drawOver16 += 1
+        End If
+
+        If elapsedMs >= 33.33 Then
+            _drawOver33 += 1
+        End If
+
+        If elapsedMs >= 50 Then
+            _drawOver50 += 1
+        End If
+
+        If elapsedMs >= 100 Then
+            _drawOver100 += 1
+        End If
+
     End Sub
 
     ' ==========================================
-    ' REPORTING
+    ' UPDATE TICK / REPORT INTERVAL
     ' ==========================================
 
     Private Sub OnUpdateTicked(
@@ -204,16 +257,20 @@ Public Class Entry
         e As UpdateTickedEventArgs
     )
 
-        _ticksSinceReport += 1
-
-        If _ticksSinceReport >= REPORT_INTERVAL_TICKS Then
+        If _reportWatch.ElapsedMilliseconds >=
+            REPORT_INTERVAL_MS Then
 
             ReportPerformance()
-            ResetReportWindow()
+
+            ResetStatistics()
 
         End If
 
     End Sub
+
+    ' ==========================================
+    ' PERFORMANCE REPORT
+    ' ==========================================
 
     Private Sub ReportPerformance()
 
@@ -230,7 +287,7 @@ Public Class Entry
                 _drawTotalMs / _drawSamples
         End If
 
-        Dim managedMemoryMB As Double =
+        Dim memoryMB As Double =
             GC.GetTotalMemory(False) /
             1024.0 / 1024.0
 
@@ -244,19 +301,56 @@ Public Class Entry
             GC.CollectionCount(2) - _gc2Start
 
         Monitor.Log(
+            "========== PERFORMANCE REPORT ==========",
+            LogLevel.Info
+        )
+
+        Monitor.Log(
             String.Format(
-                "Performance Profiler | " &
-                "Update Avg: {0:F2} ms | Update Max: {1:F2} ms | " &
-                "Draw Avg: {2:F2} ms | Draw Max: {3:F2} ms | " &
-                "Samples U/D: {4}/{5} | Memory: {6:F1} MB | " &
-                "GC (0/1/2): {7}/{8}/{9}",
-                updateAverage,
-                _updateMaxMs,
-                drawAverage,
-                _drawMaxMs,
+                "UPDATE | Samples: {0} | Avg: {1:F2} ms | Max: {2:F2} ms",
                 _updateSamples,
+                updateAverage,
+                _updateMaxMs
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "UPDATE SPIKES | >=16ms: {0} | >=33ms: {1} | >=50ms: {2} | >=100ms: {3}",
+                _updateOver16,
+                _updateOver33,
+                _updateOver50,
+                _updateOver100
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "DRAW | Samples: {0} | Avg: {1:F2} ms | Max: {2:F2} ms",
                 _drawSamples,
-                managedMemoryMB,
+                drawAverage,
+                _drawMaxMs
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "DRAW SPIKES | >=16ms: {0} | >=33ms: {1} | >=50ms: {2} | >=100ms: {3}",
+                _drawOver16,
+                _drawOver33,
+                _drawOver50,
+                _drawOver100
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "MEMORY | Managed: {0:F1} MB | GC: {1}/{2}/{3}",
+                memoryMB,
                 gc0,
                 gc1,
                 gc2
@@ -264,11 +358,26 @@ Public Class Entry
             LogLevel.Info
         )
 
+        Monitor.Log(
+            "=========================================",
+            LogLevel.Info
+        )
+
     End Sub
 
-    Private Sub ResetReportWindow()
+    ' ==========================================
+    ' RESET STATISTICS
+    ' ==========================================
 
-        _ticksSinceReport = 0
+    Private Sub ResetGCStatistics()
+
+        _gc0Start = GC.CollectionCount(0)
+        _gc1Start = GC.CollectionCount(1)
+        _gc2Start = GC.CollectionCount(2)
+
+    End Sub
+
+    Private Sub ResetStatistics()
 
         _updateSamples = 0
         _drawSamples = 0
@@ -279,11 +388,20 @@ Public Class Entry
         _updateMaxMs = 0
         _drawMaxMs = 0
 
-        _gc0Start = GC.CollectionCount(0)
-        _gc1Start = GC.CollectionCount(1)
-        _gc2Start = GC.CollectionCount(2)
+        _updateOver16 = 0
+        _updateOver33 = 0
+        _updateOver50 = 0
+        _updateOver100 = 0
+
+        _drawOver16 = 0
+        _drawOver33 = 0
+        _drawOver50 = 0
+        _drawOver100 = 0
+
+        ResetGCStatistics()
+
+        _reportWatch.Restart()
 
     End Sub
 
 End Class
-        
