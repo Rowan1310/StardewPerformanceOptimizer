@@ -18,6 +18,7 @@ Public Class Entry
     Private Shared _config As OptimizerConfig
     Private Shared _harmony As Harmony
     Private Shared _reportWatch As Stopwatch
+    Private Shared _resolutionLogged As Boolean
 
     Private Shared _lastDrawTimestamp As Long
     Private Shared _dgrGrabAtLocation As Func(Of GameLocation, Boolean)
@@ -911,6 +912,12 @@ Public Class Entry
         e As UpdateTickedEventArgs
     )
 
+        ' Log actual game resolution once the graphics device is ready.
+
+        If Not _resolutionLogged Then
+            LogResolutionInfo()
+        End If
+
         ' Process at most one DGR location per tick.
 
         ProcessPendingDGRLocation()
@@ -924,6 +931,162 @@ Public Class Entry
         End If
 
     End Sub
+
+    ' ==========================================
+    ' RESOLUTION DIAGNOSTIC
+    ' ==========================================
+
+    Private Sub LogResolutionInfo()
+
+        Try
+
+            Dim graphicsObject As Object =
+                ReadStaticMemberValue(GetType(Game1), "graphics")
+
+            If graphicsObject Is Nothing Then Return
+
+            Dim preferredWidth As Integer =
+                ReadIntegerMember(graphicsObject, "PreferredBackBufferWidth")
+
+            Dim preferredHeight As Integer =
+                ReadIntegerMember(graphicsObject, "PreferredBackBufferHeight")
+
+            Dim graphicsDevice As Object =
+                ReadMemberValue(graphicsObject, "GraphicsDevice")
+
+            Dim presentation As Object = Nothing
+
+            If graphicsDevice IsNot Nothing Then
+                presentation =
+                    ReadMemberValue(graphicsDevice, "PresentationParameters")
+            End If
+
+            Dim actualWidth As Integer = 0
+            Dim actualHeight As Integer = 0
+
+            If presentation IsNot Nothing Then
+                actualWidth =
+                    ReadIntegerMember(presentation, "BackBufferWidth")
+                actualHeight =
+                    ReadIntegerMember(presentation, "BackBufferHeight")
+            End If
+
+            Dim viewport As Object =
+                ReadStaticMemberValue(GetType(Game1), "viewport")
+
+            Dim viewportWidth As Integer = 0
+            Dim viewportHeight As Integer = 0
+
+            If viewport IsNot Nothing Then
+                viewportWidth = ReadIntegerMember(viewport, "Width")
+                viewportHeight = ReadIntegerMember(viewport, "Height")
+            End If
+
+            If actualWidth <= 0 OrElse actualHeight <= 0 Then Return
+
+            Monitor.Log(
+                String.Format(
+                    "RESOLUTION DIAGNOSTIC | Preferred: {0}x{1} | Actual backbuffer: {2}x{3} | Game viewport: {4}x{5}",
+                    preferredWidth,
+                    preferredHeight,
+                    actualWidth,
+                    actualHeight,
+                    viewportWidth,
+                    viewportHeight
+                ),
+                LogLevel.Info
+            )
+
+            _resolutionLogged = True
+
+        Catch ex As Exception
+
+            Monitor.Log(
+                "Resolution diagnostic failed: " & ex.Message,
+                LogLevel.Warn
+            )
+
+            _resolutionLogged = True
+
+        End Try
+
+    End Sub
+
+    Private Shared Function ReadMemberValue(
+        instance As Object,
+        memberName As String
+    ) As Object
+
+        If instance Is Nothing Then Return Nothing
+
+        Dim flags As BindingFlags =
+            BindingFlags.Instance Or
+            BindingFlags.Public Or
+            BindingFlags.NonPublic
+
+        Dim memberType As Type = instance.GetType()
+
+        Dim propertyInfo As PropertyInfo =
+            memberType.GetProperty(memberName, flags)
+
+        If propertyInfo IsNot Nothing Then
+            Return propertyInfo.GetValue(instance, Nothing)
+        End If
+
+        Dim fieldInfo As FieldInfo =
+            memberType.GetField(memberName, flags)
+
+        If fieldInfo IsNot Nothing Then
+            Return fieldInfo.GetValue(instance)
+        End If
+
+        Return Nothing
+
+    End Function
+
+    Private Shared Function ReadStaticMemberValue(
+        targetType As Type,
+        memberName As String
+    ) As Object
+
+        If targetType Is Nothing Then Return Nothing
+
+        Dim flags As BindingFlags =
+            BindingFlags.Static Or
+            BindingFlags.Public Or
+            BindingFlags.NonPublic
+
+        Dim propertyInfo As PropertyInfo =
+            targetType.GetProperty(memberName, flags)
+
+        If propertyInfo IsNot Nothing Then
+            Return propertyInfo.GetValue(Nothing, Nothing)
+        End If
+
+        Dim fieldInfo As FieldInfo =
+            targetType.GetField(memberName, flags)
+
+        If fieldInfo IsNot Nothing Then
+            Return fieldInfo.GetValue(Nothing)
+        End If
+
+        Return Nothing
+
+    End Function
+
+    Private Shared Function ReadIntegerMember(
+        instance As Object,
+        memberName As String
+    ) As Integer
+
+        Dim value As Object =
+            ReadMemberValue(instance, memberName)
+
+        If value Is Nothing Then Return 0
+
+        Return Convert.ToInt32(value)
+
+    End Function
 
     ' ==========================================
     ' PERFORMANCE REPORT
