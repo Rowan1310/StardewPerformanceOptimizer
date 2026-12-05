@@ -46,12 +46,33 @@ Public Class Entry
     Private Shared _frameOver100 As Long
 
     ' Deluxe Grabber Fix profiling.
-    ' Diagnostic only: does not modify grabber behavior.
     Private Shared _dgfUpdateSamples As Long
     Private Shared _dgfUpdateTotalMs As Double
     Private Shared _dgfUpdateMaxMs As Double
     Private Shared _dgfUpdateOver16 As Long
     Private Shared _dgfUpdateOver33 As Long
+
+    ' DGF queue batching state.
+    Private Class DgfUpdateState
+        Public StartedAt As Long
+
+        Public DirtySet As HashSet(Of GameLocation)
+        Public MachineReadySet As HashSet(Of GameLocation)
+        Public PlacementSet As HashSet(Of GameLocation)
+
+        Public DirtySnapshot As List(Of GameLocation)
+        Public MachineReadySnapshot As List(Of GameLocation)
+        Public PlacementSnapshot As List(Of GameLocation)
+
+        ' 0 = none
+        ' 1 = placement
+        ' 2 = machine ready
+        ' 3 = dirty
+        Public SelectedKind As Integer
+
+        Public SelectedLocation As GameLocation
+        Public BatchingApplied As Boolean
+    End Class
 
     Public Overrides Sub Entry(helper As IModHelper)
 
@@ -70,7 +91,7 @@ Public Class Entry
             AddressOf OnGameLaunched
 
         Monitor.Log(
-            "Stardew Performance Optimizer 4.0.0 initialized.",
+            "Stardew Performance Optimizer 4.1.0 initialized.",
             LogLevel.Info
         )
 
@@ -100,11 +121,14 @@ Public Class Entry
             )
 
             If api Is Nothing Then
+
                 Monitor.Log(
                     "GMCM not found. Config.json will still work.",
                     LogLevel.Info
                 )
+
                 Return
+
             End If
 
             api.Register(
@@ -129,11 +153,14 @@ Public Class Entry
                 ModManifest,
                 Function() _config.BatchDeluxeGrabberEvents,
                 Sub(value) _config.BatchDeluxeGrabberEvents = value,
-                Function() "Batch Deluxe Grabber Redux Events",
-                Function() "Coalesce repeated object-change scans. Processing may be delayed by a game tick."
+                Function() "Batch Deluxe Grabber Events",
+                Function() "Limit queued location processing for Deluxe Grabber Redux and Deluxe Grabber Fix."
             )
 
-            Monitor.Log("GMCM options registered.", LogLevel.Info)
+            Monitor.Log(
+                "GMCM options registered.",
+                LogLevel.Info
+            )
 
         Catch ex As Exception
 
@@ -364,7 +391,7 @@ Public Class Entry
     End Sub
 
     ' ==========================================
-    ' DELUXE GRABBER FIX PROFILER
+    ' DELUXE GRABBER FIX BATCHING + PROFILER
     ' ==========================================
 
     Private Sub InstallDGFProfiler()
@@ -372,7 +399,7 @@ Public Class Entry
         If Not Helper.ModRegistry.IsLoaded(DGF_UNIQUE_ID) Then
 
             Monitor.Log(
-                "Deluxe Grabber Fix not found. Mod-specific profiling skipped.",
+                "Deluxe Grabber Fix not found. Mod-specific optimization skipped.",
                 LogLevel.Info
             )
 
@@ -410,27 +437,44 @@ Public Class Entry
 
             End If
 
-            _harmony.Patch(
-                target,
-                New HarmonyMethod(
+            Dim prefix As MethodInfo =
+                AccessTools.Method(
                     GetType(Entry),
                     NameOf(DgfUpdatePrefix)
-                ),
-                New HarmonyMethod(
+                )
+
+            Dim postfix As MethodInfo =
+                AccessTools.Method(
                     GetType(Entry),
                     NameOf(DgfUpdatePostfix)
                 )
+
+            If prefix Is Nothing OrElse postfix Is Nothing Then
+
+                Monitor.Log(
+                    "DGF batching handlers were not found.",
+                    LogLevel.Warn
+                )
+
+                Return
+
+            End If
+
+            _harmony.Patch(
+                target,
+                New HarmonyMethod(prefix),
+                New HarmonyMethod(postfix)
             )
 
             Monitor.Log(
-                "Deluxe Grabber Fix profiler installed. Grabber behavior unchanged.",
+                "Deluxe Grabber Fix queue batching and profiler installed.",
                 LogLevel.Info
             )
 
         Catch ex As Exception
 
             Monitor.Log(
-                "Deluxe Grabber Fix profiler failed: " & ex.Message,
+                "Deluxe Grabber Fix optimization failed: " & ex.Message,
                 LogLevel.Warn
             )
 
@@ -438,18 +482,171 @@ Public Class Entry
 
     End Sub
 
-    Private Shared Sub DgfUpdatePrefix(ByRef __state As Long)
+    Private Shared Sub DgfUpdatePrefix(
+        __instance As Object,
+        ByRef __state As DgfUpdateState
+    )
 
-        __state = Stopwatch.GetTimestamp()
+        Dim state As New DgfUpdateState()
+
+        state.StartedAt = Stopwatch.GetTimestamp()
+        __state = state
+
+        If _config Is Nothing Then Return
+
+        If Not _config.PerformanceMode OrElse
+           Not _config.BatchDeluxeGrabberEvents Then
+
+            Return
+
+        End If
+
+        Try
+
+            Dim instanceType As Type = __instance.GetType()
+
+            Dim dirtyField As FieldInfo =
+                AccessTools.Field(instanceType, "_dirtyLocations")
+
+            Dim machineReadyField As FieldInfo =
+                AccessTools.Field(instanceType, "_machineReadyLocations")
+
+            Dim placementField As FieldInfo =
+                AccessTools.Field(instanceType, "_placementGrabLocations")
+
+            If dirtyField Is Nothing OrElse
+               machineReadyField Is Nothing OrElse
+               placementField Is Nothing Then
+
+                Return
+
+            End If
+
+            state.DirtySet =
+                TryCast(
+                    dirtyField.GetValue(__instance),
+                    HashSet(Of GameLocation)
+                )
+
+            state.MachineReadySet =
+                TryCast(
+                    machineReadyField.GetValue(__instance),
+                    HashSet(Of GameLocation)
+                )
+
+            state.PlacementSet =
+                TryCast(
+                    placementField.GetValue(__instance),
+                    HashSet(Of GameLocation)
+                )
+
+            If state.DirtySet Is Nothing OrElse
+               state.MachineReadySet Is Nothing OrElse
+               state.PlacementSet Is Nothing Then
+
+                Return
+
+            End If
+
+            ' Take snapshots before changing the original queues.
+
+            state.DirtySnapshot =
+                New List(Of GameLocation)(state.DirtySet)
+
+            state.MachineReadySnapshot =
+                New List(Of GameLocation)(state.MachineReadySet)
+
+            state.PlacementSnapshot =
+                New List(Of GameLocation)(state.PlacementSet)
+
+            ' Nothing to batch.
+
+            If state.DirtySnapshot.Count = 0 AndAlso
+               state.MachineReadySnapshot.Count = 0 AndAlso
+               state.PlacementSnapshot.Count = 0 Then
+
+                Return
+
+            End If
+
+            ' Preserve DGF's processing priority:
+            ' 1. Placement
+            ' 2. Machine ready
+            ' 3. Dirty locations
+
+            If state.PlacementSnapshot.Count > 0 Then
+
+                state.SelectedKind = 1
+                state.SelectedLocation = state.PlacementSnapshot(0)
+
+            ElseIf state.MachineReadySnapshot.Count > 0 Then
+
+                state.SelectedKind = 2
+                state.SelectedLocation = state.MachineReadySnapshot(0)
+
+            ElseIf state.DirtySnapshot.Count > 0 Then
+
+                state.SelectedKind = 3
+                state.SelectedLocation = state.DirtySnapshot(0)
+
+            End If
+
+            If state.SelectedLocation Is Nothing Then Return
+
+            ' Temporarily reduce the three internal queues
+            ' to one selected location.
+
+            state.DirtySet.Clear()
+            state.MachineReadySet.Clear()
+            state.PlacementSet.Clear()
+
+            Select Case state.SelectedKind
+
+                Case 1
+                    state.PlacementSet.Add(state.SelectedLocation)
+
+                Case 2
+                    state.MachineReadySet.Add(state.SelectedLocation)
+
+                Case 3
+                    state.DirtySet.Add(state.SelectedLocation)
+
+            End Select
+
+            state.BatchingApplied = True
+
+        Catch ex As Exception
+
+            ' If batching fails, restore the original queues.
+
+            RestoreDgfQueues(state, True)
+
+            state.BatchingApplied = False
+
+        End Try
 
     End Sub
 
-    Private Shared Sub DgfUpdatePostfix(__state As Long)
+    Private Shared Sub DgfUpdatePostfix(
+        __state As DgfUpdateState
+    )
 
-        If __state <= 0 Then Return
+        If __state Is Nothing Then Return
+
+        ' Restore all queued locations except the selected one.
+        ' If DGF consumed the selected location, it stays consumed.
+        ' If DGF did not consume it, it remains queued naturally.
+
+        If __state.BatchingApplied Then
+            RestoreDgfQueues(__state, False)
+        End If
+
+        ' DGF profiler.
+
+        If __state.StartedAt <= 0 Then Return
 
         Dim elapsed As Double =
-            (Stopwatch.GetTimestamp() - __state) *
+            (Stopwatch.GetTimestamp() - __state.StartedAt) *
             1000.0 / Stopwatch.Frequency
 
         If elapsed <= 0 Then Return
@@ -468,6 +665,84 @@ Public Class Entry
         If elapsed >= 33.33 Then
             _dgfUpdateOver33 += 1
         End If
+
+    End Sub
+
+    Private Shared Sub RestoreDgfQueues(
+        state As DgfUpdateState,
+        restoreSelected As Boolean
+    )
+
+        If state Is Nothing Then Return
+
+        Try
+
+            If state.DirtySet IsNot Nothing AndAlso
+               state.DirtySnapshot IsNot Nothing Then
+
+                For Each location As GameLocation In state.DirtySnapshot
+
+                    If location Is Nothing Then Continue For
+
+                    If Not restoreSelected AndAlso
+                       state.SelectedKind = 3 AndAlso
+                       location Is state.SelectedLocation Then
+
+                        Continue For
+
+                    End If
+
+                    state.DirtySet.Add(location)
+
+                Next
+
+            End If
+
+            If state.MachineReadySet IsNot Nothing AndAlso
+               state.MachineReadySnapshot IsNot Nothing Then
+
+                For Each location As GameLocation In state.MachineReadySnapshot
+
+                    If location Is Nothing Then Continue For
+
+                    If Not restoreSelected AndAlso
+                       state.SelectedKind = 2 AndAlso
+                       location Is state.SelectedLocation Then
+
+                        Continue For
+
+                    End If
+
+                    state.MachineReadySet.Add(location)
+
+                Next
+
+            End If
+
+            If state.PlacementSet IsNot Nothing AndAlso
+               state.PlacementSnapshot IsNot Nothing Then
+
+                For Each location As GameLocation In state.PlacementSnapshot
+
+                    If location Is Nothing Then Continue For
+
+                    If Not restoreSelected AndAlso
+                       state.SelectedKind = 1 AndAlso
+                       location Is state.SelectedLocation Then
+
+                        Continue For
+
+                    End If
+
+                    state.PlacementSet.Add(location)
+
+                Next
+
+            End If
+
+        Catch
+            ' Do not allow a restoration problem to crash the game.
+        End Try
 
     End Sub
 
@@ -550,7 +825,7 @@ Public Class Entry
         If _config Is Nothing Then Return True
 
         If Not _config.PerformanceMode OrElse
-            Not _config.BatchDeluxeGrabberEvents Then
+           Not _config.BatchDeluxeGrabberEvents Then
 
             Return True
 
@@ -591,6 +866,7 @@ Public Class Entry
 
             ' Skip the original event handler.
             ' The queued location will be processed on UpdateTicked.
+
             Return False
 
         Catch ex As Exception
@@ -635,11 +911,12 @@ Public Class Entry
         e As UpdateTickedEventArgs
     )
 
-        ' Process at most one queued location per tick.
+        ' Process at most one DGR location per tick.
+
         ProcessPendingDGRLocation()
 
         If _reportWatch.ElapsedMilliseconds >=
-            REPORT_INTERVAL_MS Then
+           REPORT_INTERVAL_MS Then
 
             ReportPerformance()
             ResetStatistics()
@@ -688,7 +965,7 @@ Public Class Entry
             GC.CollectionCount(2) - _gc2Start
 
         Monitor.Log(
-            "========== PERFORMANCE REPORT V4 ==========",
+            "========== PERFORMANCE REPORT V4.1 ==========",
             LogLevel.Info
         )
 
@@ -764,7 +1041,7 @@ Public Class Entry
         )
 
         Monitor.Log(
-            "============================================",
+            "==============================================",
             LogLevel.Info
         )
 
