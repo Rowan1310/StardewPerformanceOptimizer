@@ -23,6 +23,14 @@ Public Class Entry
     Private Shared _lastDrawTimestamp As Long
     Private Shared _dgrGrabAtLocation As Func(Of GameLocation, Boolean)
 
+    ' DGR diagnostics.
+    Private Shared _dgrEventsQueued As Long
+    Private Shared _dgrLocationsProcessed As Long
+    Private Shared _dgrQueueHighWater As Long
+    Private Shared _dgrProcessSamples As Long
+    Private Shared _dgrProcessTotalMs As Double
+    Private Shared _dgrProcessMaxMs As Double
+
     Private Shared ReadOnly _pendingLocations As New Queue(Of GameLocation)
     Private Shared ReadOnly _pendingSet As New HashSet(Of GameLocation)
 
@@ -46,14 +54,19 @@ Public Class Entry
     Private Shared _frameOver50 As Long
     Private Shared _frameOver100 As Long
 
-    ' Deluxe Grabber Fix profiling.
+    ' DGF profiling.
     Private Shared _dgfUpdateSamples As Long
     Private Shared _dgfUpdateTotalMs As Double
     Private Shared _dgfUpdateMaxMs As Double
     Private Shared _dgfUpdateOver16 As Long
     Private Shared _dgfUpdateOver33 As Long
 
-    ' DGF queue batching state.
+    Private Shared _dgfDirtyQueueTotal As Long
+    Private Shared _dgfMachineQueueTotal As Long
+    Private Shared _dgfPlacementQueueTotal As Long
+    Private Shared _dgfQueueSamples As Long
+    Private Shared _dgfQueueHighWater As Long
+
     Private Class DgfUpdateState
         Public StartedAt As Long
 
@@ -65,14 +78,13 @@ Public Class Entry
         Public MachineReadySnapshot As List(Of GameLocation)
         Public PlacementSnapshot As List(Of GameLocation)
 
-        ' 0 = none
-        ' 1 = placement
-        ' 2 = machine ready
-        ' 3 = dirty
         Public SelectedKind As Integer
-
         Public SelectedLocation As GameLocation
         Public BatchingApplied As Boolean
+
+        Public DirtyCount As Integer
+        Public MachineReadyCount As Integer
+        Public PlacementCount As Integer
     End Class
 
     Public Overrides Sub Entry(helper As IModHelper)
@@ -92,7 +104,7 @@ Public Class Entry
             AddressOf OnGameLaunched
 
         Monitor.Log(
-            "Stardew Performance Optimizer 4.1.0 initialized.",
+            "Stardew Performance Optimizer 4.2.0 initialized.",
             LogLevel.Info
         )
 
@@ -175,14 +187,10 @@ Public Class Entry
     End Sub
 
     ' ==========================================
-    ' PROFILER PATCHES
+    ' GAME PROFILER
     ' ==========================================
 
     Private Sub InstallProfilerPatches()
-
-        ' ======================================
-        ' GAME UPDATE PROFILER
-        ' ======================================
 
         Try
 
@@ -196,16 +204,10 @@ Public Class Entry
                 )
 
             Dim updatePrefix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(UpdatePrefix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(UpdatePrefix))
 
             Dim updatePostfix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(UpdatePostfix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(UpdatePostfix))
 
             If updateMethod IsNot Nothing AndAlso
                updatePrefix IsNot Nothing AndAlso
@@ -217,10 +219,7 @@ Public Class Entry
                     New HarmonyMethod(updatePostfix)
                 )
 
-                Monitor.Log(
-                    "Update profiler installed.",
-                    LogLevel.Info
-                )
+                Monitor.Log("Update profiler installed.", LogLevel.Info)
 
             Else
 
@@ -240,10 +239,6 @@ Public Class Entry
 
         End Try
 
-        ' ======================================
-        ' GAME DRAW PROFILER
-        ' ======================================
-
         Try
 
             Dim drawMethod As MethodBase =
@@ -256,16 +251,10 @@ Public Class Entry
                 )
 
             Dim drawPrefix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(DrawPrefix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(DrawPrefix))
 
             Dim drawPostfix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(DrawPostfix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(DrawPostfix))
 
             If drawMethod IsNot Nothing AndAlso
                drawPrefix IsNot Nothing AndAlso
@@ -277,10 +266,7 @@ Public Class Entry
                     New HarmonyMethod(drawPostfix)
                 )
 
-                Monitor.Log(
-                    "Draw profiler installed.",
-                    LogLevel.Info
-                )
+                Monitor.Log("Draw profiler installed.", LogLevel.Info)
 
             Else
 
@@ -392,7 +378,7 @@ Public Class Entry
     End Sub
 
     ' ==========================================
-    ' DELUXE GRABBER FIX BATCHING + PROFILER
+    ' DELUXE GRABBER FIX
     ' ==========================================
 
     Private Sub InstallDGFProfiler()
@@ -439,16 +425,10 @@ Public Class Entry
             End If
 
             Dim prefix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(DgfUpdatePrefix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(DgfUpdatePrefix))
 
             Dim postfix As MethodInfo =
-                AccessTools.Method(
-                    GetType(Entry),
-                    NameOf(DgfUpdatePostfix)
-                )
+                AccessTools.Method(GetType(Entry), NameOf(DgfUpdatePostfix))
 
             If prefix Is Nothing OrElse postfix Is Nothing Then
 
@@ -549,8 +529,6 @@ Public Class Entry
 
             End If
 
-            ' Take snapshots before changing the original queues.
-
             state.DirtySnapshot =
                 New List(Of GameLocation)(state.DirtySet)
 
@@ -560,17 +538,33 @@ Public Class Entry
             state.PlacementSnapshot =
                 New List(Of GameLocation)(state.PlacementSet)
 
-            ' Nothing to batch.
+            state.DirtyCount = state.DirtySnapshot.Count
+            state.MachineReadyCount = state.MachineReadySnapshot.Count
+            state.PlacementCount = state.PlacementSnapshot.Count
 
-            If state.DirtySnapshot.Count = 0 AndAlso
-               state.MachineReadySnapshot.Count = 0 AndAlso
-               state.PlacementSnapshot.Count = 0 Then
+            _dgfQueueSamples += 1
+            _dgfDirtyQueueTotal += state.DirtyCount
+            _dgfMachineQueueTotal += state.MachineReadyCount
+            _dgfPlacementQueueTotal += state.PlacementCount
+
+            Dim queueTotal As Long =
+                CLng(state.DirtyCount) +
+                CLng(state.MachineReadyCount) +
+                CLng(state.PlacementCount)
+
+            If queueTotal > _dgfQueueHighWater Then
+                _dgfQueueHighWater = queueTotal
+            End If
+
+            If state.DirtyCount = 0 AndAlso
+               state.MachineReadyCount = 0 AndAlso
+               state.PlacementCount = 0 Then
 
                 Return
 
             End If
 
-            ' Preserve DGF's processing priority:
+            ' Preserve DGF processing priority:
             ' 1. Placement
             ' 2. Machine ready
             ' 3. Dirty locations
@@ -594,9 +588,6 @@ Public Class Entry
 
             If state.SelectedLocation Is Nothing Then Return
 
-            ' Temporarily reduce the three internal queues
-            ' to one selected location.
-
             state.DirtySet.Clear()
             state.MachineReadySet.Clear()
             state.PlacementSet.Clear()
@@ -618,10 +609,7 @@ Public Class Entry
 
         Catch ex As Exception
 
-            ' If batching fails, restore the original queues.
-
             RestoreDgfQueues(state, True)
-
             state.BatchingApplied = False
 
         End Try
@@ -634,15 +622,9 @@ Public Class Entry
 
         If __state Is Nothing Then Return
 
-        ' Restore all queued locations except the selected one.
-        ' If DGF consumed the selected location, it stays consumed.
-        ' If DGF did not consume it, it remains queued naturally.
-
         If __state.BatchingApplied Then
             RestoreDgfQueues(__state, False)
         End If
-
-        ' DGF profiler.
 
         If __state.StartedAt <= 0 Then Return
 
@@ -742,13 +724,13 @@ Public Class Entry
             End If
 
         Catch
-            ' Do not allow a restoration problem to crash the game.
+            ' Do not allow restoration errors to crash the game.
         End Try
 
     End Sub
 
     ' ==========================================
-    ' DELUXE GRABBER REDUX COMPATIBILITY
+    ' DELUXE GRABBER REDUX
     ' ==========================================
 
     Private Sub InstallDGRBatching()
@@ -771,11 +753,7 @@ Public Class Entry
 
             If dgrType Is Nothing Then
 
-                Monitor.Log(
-                    "DGR entry type not found.",
-                    LogLevel.Warn
-                )
-
+                Monitor.Log("DGR entry type not found.", LogLevel.Warn)
                 Return
 
             End If
@@ -862,11 +840,15 @@ Public Class Entry
             End If
 
             If _pendingSet.Add(e.Location) Then
-                _pendingLocations.Enqueue(e.Location)
-            End If
 
-            ' Skip the original event handler.
-            ' The queued location will be processed on UpdateTicked.
+                _pendingLocations.Enqueue(e.Location)
+                _dgrEventsQueued += 1
+
+                If _pendingLocations.Count > _dgrQueueHighWater Then
+                    _dgrQueueHighWater = _pendingLocations.Count
+                End If
+
+            End If
 
             Return False
 
@@ -888,9 +870,12 @@ Public Class Entry
 
         _pendingSet.Remove(location)
 
+        Dim startedAt As Long = Stopwatch.GetTimestamp()
+
         Try
 
             _dgrGrabAtLocation.Invoke(location)
+            _dgrLocationsProcessed += 1
 
         Catch ex As Exception
 
@@ -898,6 +883,23 @@ Public Class Entry
                 "DGR queued processing failed: " & ex.Message,
                 LogLevel.Warn
             )
+
+        Finally
+
+            Dim elapsed As Double =
+                (Stopwatch.GetTimestamp() - startedAt) *
+                1000.0 / Stopwatch.Frequency
+
+            If elapsed > 0 Then
+
+                _dgrProcessSamples += 1
+                _dgrProcessTotalMs += elapsed
+
+                If elapsed > _dgrProcessMaxMs Then
+                    _dgrProcessMaxMs = elapsed
+                End If
+
+            End If
 
         End Try
 
@@ -912,18 +914,13 @@ Public Class Entry
         e As UpdateTickedEventArgs
     )
 
-        ' Log actual game resolution once the graphics device is ready.
-
         If Not _resolutionLogged Then
             LogResolutionInfo()
         End If
 
-        ' Process at most one DGR location per tick.
-
         ProcessPendingDGRLocation()
 
-        If _reportWatch.ElapsedMilliseconds >=
-           REPORT_INTERVAL_MS Then
+        If _reportWatch.ElapsedMilliseconds >= REPORT_INTERVAL_MS Then
 
             ReportPerformance()
             ResetStatistics()
@@ -967,6 +964,7 @@ Public Class Entry
             If presentation IsNot Nothing Then
                 actualWidth =
                     ReadIntegerMember(presentation, "BackBufferWidth")
+
                 actualHeight =
                     ReadIntegerMember(presentation, "BackBufferHeight")
             End If
@@ -1098,6 +1096,29 @@ Public Class Entry
         Dim drawAverage As Double = 0
         Dim frameAverage As Double = 0
         Dim dgfAverage As Double = 0
+        Dim dgrProcessAverage As Double = 0
+
+        Dim dgfDirtyAverage As Double = 0
+        Dim dgfMachineAverage As Double = 0
+        Dim dgfPlacementAverage As Double = 0
+
+        If _dgrProcessSamples > 0 Then
+            dgrProcessAverage =
+                _dgrProcessTotalMs / _dgrProcessSamples
+        End If
+
+        If _dgfQueueSamples > 0 Then
+
+            dgfDirtyAverage =
+                CDbl(_dgfDirtyQueueTotal) / _dgfQueueSamples
+
+            dgfMachineAverage =
+                CDbl(_dgfMachineQueueTotal) / _dgfQueueSamples
+
+            dgfPlacementAverage =
+                CDbl(_dgfPlacementQueueTotal) / _dgfQueueSamples
+
+        End If
 
         If _updateSamples > 0 Then
             updateAverage = _updateTotalMs / _updateSamples
@@ -1112,7 +1133,8 @@ Public Class Entry
         End If
 
         If _dgfUpdateSamples > 0 Then
-            dgfAverage = _dgfUpdateTotalMs / _dgfUpdateSamples
+            dgfAverage =
+                _dgfUpdateTotalMs / _dgfUpdateSamples
         End If
 
         Dim memoryMB As Double =
@@ -1128,7 +1150,7 @@ Public Class Entry
             GC.CollectionCount(2) - _gc2Start
 
         Monitor.Log(
-            "========== PERFORMANCE REPORT V4.1 ==========",
+            "========== PERFORMANCE REPORT V4.2 ==========",
             LogLevel.Info
         )
 
@@ -1185,8 +1207,33 @@ Public Class Entry
 
         Monitor.Log(
             String.Format(
-                "DGR QUEUE | Pending locations: {0}",
-                _pendingLocations.Count
+                "DGR QUEUE | Pending: {0} | High water: {1} | Events queued: {2} | Locations processed: {3}",
+                _pendingLocations.Count,
+                _dgrQueueHighWater,
+                _dgrEventsQueued,
+                _dgrLocationsProcessed
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "DGR PROCESS | Samples: {0} | Avg: {1:F3} ms | Max: {2:F2} ms",
+                _dgrProcessSamples,
+                dgrProcessAverage,
+                _dgrProcessMaxMs
+            ),
+            LogLevel.Info
+        )
+
+        Monitor.Log(
+            String.Format(
+                "DGF QUEUES | Samples: {0} | Dirty avg: {1:F2} | Machine-ready avg: {2:F2} | Placement avg: {3:F2} | Total high water: {4}",
+                _dgfQueueSamples,
+                dgfDirtyAverage,
+                dgfMachineAverage,
+                dgfPlacementAverage,
+                _dgfQueueHighWater
             ),
             LogLevel.Info
         )
@@ -1245,6 +1292,19 @@ Public Class Entry
         _dgfUpdateMaxMs = 0
         _dgfUpdateOver16 = 0
         _dgfUpdateOver33 = 0
+
+        _dgfDirtyQueueTotal = 0
+        _dgfMachineQueueTotal = 0
+        _dgfPlacementQueueTotal = 0
+        _dgfQueueSamples = 0
+        _dgfQueueHighWater = 0
+
+        _dgrEventsQueued = 0
+        _dgrLocationsProcessed = 0
+        _dgrQueueHighWater = _pendingLocations.Count
+        _dgrProcessSamples = 0
+        _dgrProcessTotalMs = 0
+        _dgrProcessMaxMs = 0
 
         ResetGCStatistics()
         _reportWatch.Restart()
