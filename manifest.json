@@ -1,8 +1,7 @@
-
 {
   "Name": "Stardew Performance Optimizer",
   "Author": "Rowan1310",
-  "Version": "4.0.0",
+  "Version": "4.1.0",
   "Description": "Performance profiling and compatibility optimizations for Stardew Valley Android.",
   "UniqueID": "Custom.StardewPerformanceOptimizer",
   "EntryDll": "StardewPerformanceOptimizer.dll",
